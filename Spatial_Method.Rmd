@@ -1,0 +1,423 @@
+---
+title: "Spatial Method"
+output: html_document
+date: "2026-04-18"
+---
+
+```{r}
+# loading relevant packages 
+library(jsonlite)
+library(terra)
+library(sf)
+# library(raster)
+library(ggplot2)
+library(dplyr)
+# library(osmdata)
+library(FNN)
+```
+
+```{r}
+# Shapefiles, replace with your areas of interest 
+
+# Leticia boundary 
+leticia <- st_read("Leticia/Leticia.shp")
+leticia_vect <- vect(leticia)
+
+# Colombia boundary 
+colombia <- st_read("Raster to Polygon - BII/Colombia Shapefile/col_admbnda_adm0_mgn_itos_20200416.shp")
+colombia_vect <- vect(colombia)
+```
+
+
+# THRIVING 
+
+## BII 
+
+The code for BII can be found in BIIExample.R. It was created separately with the help of Dr. Alton Worthington at the University of Michigan. For a specific area of interest load the designated shapefile into the COLBound <- vect() line. 
+
+## Pollution 
+
+```{r}
+poll_shp <- st_read("CIESIN_SEDAC_SDEI_APM25_URBAN_1.00-20260501_135955/sdei-annual-pm2-5-concentrations-countries-urban-areas-v1-1998-2016-urban-areas-shp/sdei-annual-pm2-5-concentrations-countries-urban-areas-v1-1998-2016-urban-areas.shp")
+```
+
+```{r}
+# Making valid, projecting to the same grid, and trimming
+sf_use_s2(FALSE)
+
+poll_shp <- st_make_valid(poll_shp)
+leticia <- st_make_valid(leticia)
+
+# project to planar CRS
+poll_shp_proj <- st_transform(poll_shp, 3857)
+leticia_proj <- st_transform(leticia, 3857)
+
+poll_trim <- st_intersection(poll_shp_proj, leticia_proj)
+```
+
+```{r}
+# Visuals - Leticia 
+#plot(poll_trim)
+#plot(poll_trim$AVPMU_2016)
+
+LETICA_pollution <- ggplot(poll_trim) +
+  geom_sf(aes(fill = AVPMU_2016))
+
+ggsave("LETICA_pollution.png", plot = LETICA_pollution, width = 8, height = 6, dpi = 300)
+```
+
+```{r}
+# Making valid, projecting to the same grid, and trimming
+colombia <- st_make_valid(colombia)
+
+# project to planar CRS
+colombia_proj <- st_transform(colombia, 3857)
+
+poll_col <- st_intersection(poll_shp_proj, colombia_proj)
+```
+
+```{r}
+# Visuals - Colombia
+#plot(poll_col)
+#plot(poll_col$AVPMU_2016)
+
+COL_pollution <- ggplot(poll_col) +
+  geom_sf(aes(fill = AVPMU_2016)) +
+  geom_sf(data = colombia_proj, fill = NA, color = "black", linewidth = 0.6)
+
+ggsave("COL_pollution.png", plot = COL_pollution, width = 8, height = 6, dpi = 300)
+```
+
+```{r}
+# Calculating values for Leticia case study
+poll_shp$AVPMU_2016[poll_shp$AVPMU_2016 == -9999] <- NA
+
+# max and min for indexing 
+summary(poll_shp$AVPMU_2016, na.rm = TRUE) 
+
+# scaling 
+poll_min <- min(poll_shp$AVPMU_2016, na.rm = TRUE)
+poll_max <- max(poll_shp$AVPMU_2016, na.rm = TRUE)
+
+poll_trim$AVPMU_2016
+
+(9.54 - poll_min) / (poll_max - poll_min) # replace with your value 
+1 - 0.07887501 # inverting so the directionality matches the other indicators 
+```
+
+
+## Species Richness 
+
+```{r}
+spec_rich <- rast("Combined_SR_2025 (1)/Combined_SR_2025.tif")
+```
+
+```{r}
+# Projecting, cropping, and clipping - Leticia
+leticia_1 <- project(leticia_vect, spec_rich)
+
+spec_rich_crop <- crop(spec_rich, leticia_1)
+spec_rich_clip <- mask(spec_rich_crop, leticia_1)
+
+writeRaster(spec_rich_clip, "spec_rich_clip_leticia.tif", overwrite=TRUE)
+```
+
+```{r}
+# Visuals for Leticia and calculating values for Leticia case study
+summary(spec_rich_clip)
+plot(spec_rich_clip)
+
+# outputting 
+png("LETICIA_species_richness_map.png", width = 2000, height = 1500, res = 300)
+plot(spec_rich_clip)
+dev.off()
+
+# getting global max for indexing 
+global(spec_rich, max, na.rm = TRUE)
+# 1813
+global(spec_rich, min, na.rm = TRUE)
+# 1 
+
+(1563 - 1) / (1813 - 1) # replace with your value 
+```
+
+
+```{r}
+# Projecting, cropping, and clipping - Colombia
+colombia_1 <- project(colombia_vect, spec_rich)
+
+spec_rich_crop_1 <- crop(spec_rich, colombia_1)
+spec_rich_clip_1 <- mask(spec_rich_crop_1, colombia_1)
+
+writeRaster(spec_rich_clip_1, "spec_rich_clip_colombia.tif", overwrite=TRUE)
+```
+
+```{r}
+# Visuals for Colombia 
+summary(spec_rich_clip_1)
+plot(spec_rich_clip_1)
+
+# outputting 
+png("COL_species_richness_map.png", width = 2000, height = 1500, res = 300)
+plot(spec_rich_clip_1)
+dev.off()
+```
+
+
+# ACCESS 
+
+```{r}
+landcover <- rast("19M_20250101-20251231.tif")
+population <- rast("col_pop_2025_CN_1km_R2025A_UA_v1.tif")
+```
+
+```{r}
+# Crop land cover and population rasters to the Leticia bounding box
+aoi_lc_crs <- st_transform(leticia, crs(landcover))
+
+bb <- st_bbox(aoi_lc_crs)
+
+landcover_crop <- crop(
+  landcover, 
+  ext(bb$xmin, bb$xmax, bb$ymin, bb$ymax)
+)
+
+aoi_lc_crs <- st_transform(leticia, crs(population))
+
+bb <- st_bbox(aoi_lc_crs)
+
+pop_crop <- crop(
+  population, 
+  ext(bb$xmin, bb$xmax, bb$ymin, bb$ymax)
+)
+```
+
+```{r}
+# Reproject land cover, population, and the Leticia boundary to UTM zone 18S (EPSG:32718)
+crs_proj <- "EPSG:32718"
+
+landcover_proj <- project(
+  landcover_crop, 
+  crs_proj,
+  filename = "lc_proj.tif",
+  overwrite = TRUE 
+)
+
+pop_proj <- project(
+  pop_crop,
+  crs_proj,
+  filename = "pop_proj.tif",
+  overwrite = TRUE
+)
+
+aoi_proj <- st_transform(leticia, crs_proj)
+```
+
+```{r}
+# Reclassifying land cover types to binary 
+
+# 1 water, 2 trees, 3 flooded vegetation, 4 crops, 5 built area, 6, bare ground, 7 snow/ice, 8 clouds, 9 rangeland 
+natural_classes <- c(1, 2, 3, 6, 7) # including land areas that are not human derived 
+cloud_cover <- c(8)
+
+nat_binary <- landcover_proj
+values(nat_binary) <- ifelse(values(landcover_proj) %in% cloud_cover, NA,
+                             ifelse(values(landcover_proj) %in% natural_classes, 1, 0)) 
+```
+
+```{r}
+# OSM data should be included for more dense urban areas where smaller parks etc would not be captured by ESRI Sentinel-2 land mapping 
+use_osm <- FALSE # false for Leticia, no osm data 
+
+if (use_osm) {
+  library(osmdata)
+
+  bb_ll <- st_bbox(st_transform(aoi_proj, 4326))   # osmdata needs lon/lat
+
+  # add_osm_features() ORs the tags together. Chaining add_osm_feature() calls
+  # (as in the original query) ANDs them, which returns almost nothing.
+  osm_query <- opq(bbox = bb_ll, timeout = 120) %>%
+    add_osm_features(features = c(
+    "\"leisure\"=\"park\"",
+    "\"leisure\"=\"garden\"",
+    "\"landuse\"=\"grass\"",
+    "\"landuse\"=\"recreation_ground\"",
+    "\"natural\"=\"wood\"",
+    "\"natural\"=\"wetland\""
+  ))
+
+  osm_data <- osmdata_sf(osm_query)
+  osm_gs   <- osm_data$osm_polygons
+
+  if (!is.null(osm_gs) && nrow(osm_gs) > 0) {
+    osm_gs <- osm_gs |>
+      st_transform(crs_proj) |>
+      st_make_valid() |>
+      st_intersection(st_union(aoi_proj))   # keep only what falls inside the AOI
+
+    # burn OSM green space into the binary layer as natural (1)
+    nat_binary <- terra::rasterize(vect(osm_gs), nat_binary, field = 1, update = TRUE)
+  } else {
+    message("No OSM green space polygons found for this area; using land cover only.") # check
+  }
+}
+```
+
+```{r}
+# Aggregate the binary land cover from 10 m to 30 m (cell value = share of natural 10 m cells), then calculate the natural cover share within a 300 m circular radius around each cell (focal mean)
+nat_small <- aggregate(nat_binary, fact = 3, fun = mean)
+
+w <- focalMat(nat_small, d = 300, type = "circle")
+
+nat_cover_300m <- focal(
+  nat_small, 
+  w = w, 
+  fun = mean, 
+  na.rm = TRUE, 
+  filename = "nat300.tif",
+  overwrite = TRUE
+)
+```
+
+```{r}
+# Convert the 1 km population grid to points (one per cell, centroid location) as an sf object, naming the population count "pop_i" and giving each cell an ID for later joins
+pop_pts <- as.points(pop_proj, values = TRUE)
+pop_sf <- st_as_sf(pop_pts)
+
+names(pop_sf)[1] <- "pop_i"
+pop_sf$cell_id <- 1:nrow(pop_sf)
+```
+
+```{r}
+# Standard 2sfca approach uses whole patch areas but here since raster data is used the patches are tiled into bounded units (cells)
+cell_area  <- prod(res(nat_small))                  # m2 per 30 m cell
+tile_fact  <- round(300 / res(nat_small)[1])        # 30 m cells per 300 m tile (10)
+
+nature_bin <- ifel(nat_small >= 0.5, 1, 0)
+
+# natural area per 300 m tile = number of natural cells x cell area
+tile_area <- aggregate(nature_bin, fact = tile_fact, fun = "sum", na.rm = TRUE) * cell_area
+tile_area <- ifel(tile_area > 0, tile_area, NA)     # drop tiles with no nature
+
+nature <- as.polygons(tile_area, aggregate = FALSE) %>% st_as_sf()
+names(nature)[1] <- "area_m2"
+```
+
+```{r}
+# Supply to demand ratios per cell 
+nat_buff <- st_buffer(nature, 300)
+hits_j <- st_intersects(nat_buff, pop_sf)
+
+nature$demand <- vapply(hits_j, function(ix) sum(pop_sf$pop_i[ix], na.rm = TRUE), numeric(1))
+nature$Rj <- ifelse(nature$demand > 0, nature$area_m2 / nature$demand, NA)
+```
+
+```{r}
+# Access per population cell 
+pop_buff <- st_buffer(pop_sf, 300)
+hits_i   <- st_intersects(pop_buff, nature)
+
+pop_sf$Access_i <- vapply(hits_i, function(ix) sum(nature$Rj[ix], na.rm = TRUE), numeric(1))
+```
+
+```{r}
+# Extract natural cover (300 m focal mean) to each population cell, calculate the population-weighted proximity and 2SFCA values for the area, then scale them against fixed bounds so scores are comparable across areas (results are stored one row per area in area_results)
+pop_sf$nat_cover300 <- terra::extract(nat_cover_300m, vect(pop_sf))[, 2]
+
+scale_fixed <- function(x, lo, hi) {
+  pmin(pmax((x - lo) / (hi - lo), 0), 1)   # clamp to 0-1
+}
+
+# Minima and maxima for proximity and 2SFCA
+prox_min <- 0
+prox_max <- 1
+acc_min  <- 0
+acc_max  <- pi * 300^2   # ~282,743 m2: a full 300 m catchment of nature for one person
+
+proximity    <- sum(pop_sf$pop_i * pop_sf$nat_cover300, na.rm = TRUE) / sum(pop_sf$pop_i, na.rm = TRUE)
+access_2sfca <- sum(pop_sf$pop_i * pop_sf$Access_i,     na.rm = TRUE) / sum(pop_sf$pop_i, na.rm = TRUE)
+
+area_name <- "Leticia"
+
+new_row <- data.frame(
+  area         = area_name,
+  proximity    = proximity,
+  access_2sfca = access_2sfca
+)
+
+if (!exists("area_results", inherits = FALSE)) {
+  area_results <- new_row
+} else {
+  area_results <- area_results[area_results$area != area_name, c("area", "proximity", "access_2sfca")]
+  area_results <- rbind(area_results, new_row)
+}
+
+# scale every row against the fixed bounds (log1p on access to reduce skew)
+area_results$proximity_s <- scale_fixed(area_results$proximity, prox_min, prox_max)
+area_results$proximity_s
+area_results$access_s <- scale_fixed(log1p(area_results$access_2sfca), log1p(acc_min), log1p(acc_max))
+area_results$access_s 
+```
+
+
+### Helpful visuals for Access - Leticia 
+
+```{r}
+# Land Cover Density visual 
+nat_small_masked <- mask(nat_small, vect(aoi_proj))
+
+png("Natural Land Cover Density Leticia.png", width = 2000, height = 1500, res = 300)
+
+terra::plot(nat_small_masked, main = "Natural Land Cover Density (Leticia)")
+
+dev.off()
+```
+
+```{r}
+# Population Density visual 
+png("Population Density Leticia.png", width = 2000, height = 1500, res = 300)
+
+terra::plot(pop_proj, main= "Population Density (Leticia)")
+
+dev.off()
+```
+
+```{r}
+# Proximity to Natural Land visual 
+r_prox <- terra::rasterize(
+  vect(pop_sf), 
+  pop_proj, 
+  field = "nat_cover300", 
+  fun = mean
+)
+
+png("Proximity to Natural Land Leticia.png", width = 2000, height = 1500, res = 300)
+
+plot(r_prox, main= "Proximity to Natural Land (Leticia)")
+
+dev.off()
+```
+
+```{r}
+# 2SFCA visual (log scale because values are heavily skewed)
+pop_sf$Access_log <- log1p(pop_sf$Access_i)
+
+r_access <- terra::rasterize(
+  vect(pop_sf),
+  pop_proj,
+  field = "Access_log",
+  fun   = mean
+)
+
+png("2SFCA Accessibility Leticia.png", width = 2000, height = 1500, res = 300)
+
+terra::plot(
+  r_access,
+  main = "Potential Natural-Space Availability (2SFCA, log m²/person)"
+)
+
+dev.off()
+```
+
+
+
